@@ -1,7 +1,7 @@
-#from optimum.neuron import NeuronTrainer as Trainer
-#from optimum.neuron import NeuronTrainingArguments as TrainingArguments
+from optimum.neuron import NeuronTrainer as Trainer
+from optimum.neuron import NeuronTrainingArguments as TrainingArguments
 from huggingface_hub import login
-from transformers import AutoModelForSequenceClassification, AutoTokenizer, Trainer, TrainingArguments, set_seed
+from transformers import AutoModelForSequenceClassification, AutoTokenizer, set_seed
 from datasets import load_dataset, load_from_disk
 import random
 import sys
@@ -36,7 +36,7 @@ def parse_args():
     parser.add_argument("--bf16", action="store_true")
     parser.add_argument("--train_max_length",type=int,default=20,help="Maximum length of tokens to be used for training.")
 
-    parser.add_argument("--repository_id",type=str,default=None,help="Hugging Face Repository id for uploading models")
+    parser.add_argument("--output_dir",type=str,default=None,help="Directory for saving model checkpoints")
     args, _ = parser.parse_known_args()
 
     return args
@@ -109,9 +109,8 @@ def training(args):
     model_id = args.model_name
 
     train_dataset = load_from_disk(os.path.join(args.save_dataset_path, "tokenized/train"))
-    train_dataset = train_dataset.shuffle().select(range(1000))
     eval_dataset = load_from_disk(os.path.join(args.save_dataset_path, "tokenized/eval"))
-    eval_dataset = train_dataset.shuffle().select(range(250))
+
 
     # Prepare model labels - useful for inference
     class_label_feature = train_dataset.features["label"]
@@ -126,33 +125,22 @@ def training(args):
     args.model_name, num_labels=num_labels, label2id=label2id, id2label=id2label
 )
 
-    if args.repository_id:
-        output_dir = args.repository_id
-    else:
-        output_dir = f"{model_id}-finetuned"
-
     training_args = TrainingArguments(
-        output_dir=output_dir,
+        output_dir=args.output_dir,
         per_device_train_batch_size=args.per_device_train_batch_size,
         per_device_eval_batch_size=args.per_device_eval_batch_size,
         learning_rate=args.learning_rate,
         num_train_epochs=args.epochs,
         do_train=True,
-        max_steps=args.max_steps,  # -1 means train until the end of the dataset
-        # PyTorch 2.0 specifics
-        bf16=args.bf16, # bfloat16 training
-        torch_compile=True, # optimizations
-        optim="adamw_torch_fused", # improved optimizer
+        max_steps=args.max_steps,  
+        bf16=args.bf16, 
         # logging & evaluation strategies
         logging_dir=f"{output_dir}/logs",
         logging_strategy="steps",
-        logging_steps=200,
-        eval_strategy="steps",
+        logging_steps=500,
         save_strategy="steps",
-        save_steps=200,  # Save every 2000 steps
+        save_steps=500,  
         save_total_limit=2,
-        load_best_model_at_end=True,
-        metric_for_best_model="f1",
         report_to="tensorboard"
 )
 
@@ -161,27 +149,12 @@ def training(args):
         model=model,
         args=training_args,
         train_dataset=train_dataset,
-        eval_dataset=eval_dataset,
-        compute_metrics=compute_metrics,
-        processing_class=tokenizer,
+        processing_class=tokenizer
 
     )
     # Train the model
     train_result = trainer.train()
-    metrics = train_result.metrics
 
-    eval_metrics = trainer.evaluate(eval_dataset=eval_dataset)
-    metrics.update(eval_metrics)
-    trainer.log_metrics("train", metrics)
-
-    trainer.save_model(output_dir)
-    trainer.create_model_card()
-
-    if args.repository_id:
-        trainer.push_to_hub(
-        commit_message="Fine-tuned on Databricks Dolly dataset",
-        blocking=True,
-        model_name=output_dir)
 
 def main():
     args = parse_args()
